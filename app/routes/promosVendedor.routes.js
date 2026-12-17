@@ -45,6 +45,12 @@ function asegurarTablas() {
         producto_id INT NOT NULL,
         PRIMARY KEY (promo_id, producto_id)
       )`);
+      // Sin filas acá = la promo vale para todas las sucursales
+      await q(`CREATE TABLE IF NOT EXISTS promos_vendedor_sucursales (
+        promo_id INT NOT NULL,
+        sucursal_id INT NOT NULL,
+        PRIMARY KEY (promo_id, sucursal_id)
+      )`);
       const [[col]] = await pool.promise().query(
         `SELECT COUNT(*) AS n FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ventas' AND COLUMN_NAME = 'promo_id'`);
@@ -68,7 +74,8 @@ function leerPromo(b) {
   if (!(ganancia >= 0) || ganancia >= precio_total) return { error: "La ganancia tiene que ser menor que el precio" };
   if (!modelos.length) return { error: "Elegí al menos un modelo" };
   if (vence && !/^\d{4}-\d{2}-\d{2}$/.test(vence)) return { error: "Fecha inválida" };
-  return { nombre, cantidad, precio_total, ganancia, modelos, vence };
+  const sucursales = [...new Set((b.sucursales || []).map(Number).filter((n) => n > 0))];
+  return { nombre, cantidad, precio_total, ganancia, modelos, vence, sucursales };
 }
 
 async function listar(where = "1=1", args = []) {
@@ -81,6 +88,10 @@ async function listar(where = "1=1", args = []) {
     `SELECT pm.promo_id, p.id, p.nombre FROM promos_vendedor_modelos pm
        JOIN productos p ON p.id = pm.producto_id WHERE pm.promo_id IN (?) ORDER BY p.nombre`,
     [promos.map((p) => p.id)]);
+  const [sucs] = await pool.promise().query(
+    `SELECT ps.promo_id, s.id, s.nombre FROM promos_vendedor_sucursales ps
+       JOIN sucursales s ON s.id = ps.sucursal_id WHERE ps.promo_id IN (?) ORDER BY s.nombre`,
+    [promos.map((p) => p.id)]);
   return promos.map((p) => ({
     ...p,
     precio_total: Number(p.precio_total),
@@ -89,6 +100,7 @@ async function listar(where = "1=1", args = []) {
     activa: !!p.activa,
     pods_vendidos: Number(p.pods_vendidos),
     modelos: mods.filter((m) => m.promo_id === p.id).map(({ id, nombre }) => ({ id, nombre })),
+    sucursales: sucs.filter((x) => x.promo_id === p.id).map(({ id, nombre }) => ({ id, nombre })),
   }));
 }
 
@@ -96,6 +108,13 @@ async function guardarModelos(conn, promoId, modelos) {
   await conn.query("DELETE FROM promos_vendedor_modelos WHERE promo_id = ?", [promoId]);
   await conn.query("INSERT INTO promos_vendedor_modelos (promo_id, producto_id) VALUES ?",
     [modelos.map((m) => [promoId, m])]);
+}
+
+async function guardarSucursales(conn, promoId, sucursales) {
+  await conn.query("DELETE FROM promos_vendedor_sucursales WHERE promo_id = ?", [promoId]);
+  if (sucursales.length)
+    await conn.query("INSERT INTO promos_vendedor_sucursales (promo_id, sucursal_id) VALUES ?",
+      [sucursales.map((x) => [promoId, x])]);
 }
 
 // ── Admin ──────────────────────────────────────────────────────────────
@@ -121,6 +140,7 @@ router.post("/", authenticate, soloAdmin, async (req, res) => {
       "INSERT INTO promos_vendedor (nombre, cantidad, precio_total, ganancia, vence, activa) VALUES (?, ?, ?, ?, ?, 1)",
       [d.nombre, d.cantidad, d.precio_total, d.ganancia, d.vence]);
     await guardarModelos(conn, ins.insertId, d.modelos);
+    await guardarSucursales(conn, ins.insertId, d.sucursales);
     await conn.commit();
     res.json({ ok: true, id: ins.insertId });
   } catch (e) {
@@ -144,6 +164,7 @@ router.put("/:id", authenticate, soloAdmin, async (req, res) => {
       [d.nombre, d.cantidad, d.precio_total, d.ganancia, d.vence, req.params.id]);
     if (!r.affectedRows) { await conn.rollback(); return res.status(404).json({ error: "No existe esa promo" }); }
     await guardarModelos(conn, Number(req.params.id), d.modelos);
+    await guardarSucursales(conn, Number(req.params.id), d.sucursales);
     await conn.commit();
     res.json({ ok: true });
   } catch (e) {
@@ -170,12 +191,15 @@ router.patch("/:id/activa", authenticate, soloAdmin, async (req, res) => {
 // ── Vendedor ───────────────────────────────────────────────────────────
 
 const VIGENTE = "pr.activa = 1 AND (pr.vence IS NULL OR pr.vence >= CURDATE())";
+// La promo vale en la sucursal del vendedor si no tiene sucursales o si la incluye
+const EN_SUCURSAL = `(NOT EXISTS (SELECT 1 FROM promos_vendedor_sucursales x WHERE x.promo_id = pr.id)
+  OR EXISTS (SELECT 1 FROM promos_vendedor_sucursales x WHERE x.promo_id = pr.id AND x.sucursal_id = ?))`;
 
 /** Las promos vigentes con los sabores que tienen stock en su sucursal. */
 router.get("/activas", authenticate, soloVendedor, async (req, res) => {
   try {
     await asegurarTablas();
-    const promos = await listar(VIGENTE);
+    const promos = await listar(`${VIGENTE} AND ${EN_SUCURSAL}`, [req.user.sucursalId]);
     if (!promos.length) return res.json([]);
     const ids = [...new Set(promos.flatMap((p) => p.modelos.map((m) => m.id)))];
     const [sabores] = await pool.promise().query(
@@ -210,7 +234,7 @@ router.post("/:id/vender", authenticate, soloVendedor, async (req, res) => {
     await conn.beginTransaction();
 
     const [[promo]] = await conn.query(
-      `SELECT pr.* FROM promos_vendedor pr WHERE pr.id = ? AND ${VIGENTE} FOR UPDATE`, [req.params.id]);
+      `SELECT pr.* FROM promos_vendedor pr WHERE pr.id = ? AND ${VIGENTE} AND ${EN_SUCURSAL} FOR UPDATE`, [req.params.id, sid]);
     if (!promo) { await conn.rollback(); return res.status(400).json({ error: "Esa promo ya no está activa" }); }
     if (gustos.length !== promo.cantidad || gustos.some((g) => !(g > 0))) {
       await conn.rollback();
