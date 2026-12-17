@@ -57,6 +57,7 @@ app.use("/mayorista", require("./routes/mayorista.routes"));
 app.use("/mayorista", require("./routes/mayoristaExtras.routes"));
 app.use("/transferencias", require("./routes/transferencias.routes"));
 app.use("/ordenes-reposicion", require("./routes/ordenesReposicion.routes"));
+app.use("/promos-vendedor", require("./routes/promosVendedor.routes"));
 app.use("/vendedores", require("./routes/vendedores.routes"));
 app.use("/", require("./routes/pedidosCentral.routes"));
 app.use("/", require("./routes/shisha.routes"));
