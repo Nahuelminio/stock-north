@@ -19,8 +19,9 @@ const { avisarVenta } = require("../services/telegram");
 
 const soloAdmin = (req, res, next) =>
   req.user?.rol === "admin" ? next() : res.status(403).json({ error: "Acceso denegado" });
+// Vendedores y sucursales: los dos venden desde su propia sucursal
 const soloVendedor = (req, res, next) =>
-  req.user?.rol === "vendedor" ? next() : res.status(403).json({ error: "Solo vendedores" });
+  ["vendedor", "sucursal"].includes(req.user?.rol) ? next() : res.status(403).json({ error: "Solo vendedores o sucursales" });
 
 const pesos = (n) => "$" + Math.round(Number(n || 0)).toLocaleString("es-AR");
 const limpio = (t) => String(t || "").replace(/\s+/g, " ").trim();
@@ -275,7 +276,7 @@ router.post("/:id/vender", authenticate, soloVendedor, async (req, res) => {
       await conn.query("UPDATE stock SET cantidad = cantidad - 1 WHERE gusto_id = ? AND sucursal_id = ?", [gustos[i], sid]);
       const [ins] = await conn.query(
         `INSERT INTO ventas (gusto_id, sucursal_id, sucursal_stock_id, vendedor_id, cantidad, precio_unitario, promo_id, fecha)
-         VALUES (?, ?, ?, ?, 1, ?, ?, NOW())`, [gustos[i], sid, sid, req.user.id, precio, promo.id]);
+         VALUES (?, ?, ?, ?, 1, ?, ?, NOW())`, [gustos[i], sid, sid, req.user.rol === "vendedor" ? req.user.id : null, precio, promo.id]);
       ids.push(ins.insertId);
     }
     await limpiar(conn);
