@@ -192,15 +192,18 @@ router.patch("/:id/activa", authenticate, soloAdmin, async (req, res) => {
 // ── Vendedor ───────────────────────────────────────────────────────────
 
 const VIGENTE = "pr.activa = 1 AND (pr.vence IS NULL OR pr.vence >= CURDATE())";
-// La promo vale en la sucursal del vendedor si no tiene sucursales o si la incluye
-const EN_SUCURSAL = `(NOT EXISTS (SELECT 1 FROM promos_vendedor_sucursales x WHERE x.promo_id = pr.id)
-  OR EXISTS (SELECT 1 FROM promos_vendedor_sucursales x WHERE x.promo_id = pr.id AND x.sucursal_id = ?))`;
+// Una promo sin sucursales es solo para vendedores. Los usuarios de sucursal
+// solo ven las promos que incluyen su sucursal de forma explícita; los
+// vendedores ven las sin sucursales y las que incluyen la suya.
+const INCLUYE = "EXISTS (SELECT 1 FROM promos_vendedor_sucursales x WHERE x.promo_id = pr.id AND x.sucursal_id = ?)";
+const SIN_SUCURSALES = "NOT EXISTS (SELECT 1 FROM promos_vendedor_sucursales x WHERE x.promo_id = pr.id)";
+const enSucursal = (rol) => rol === "vendedor" ? `(${SIN_SUCURSALES} OR ${INCLUYE})` : INCLUYE;
 
 /** Las promos vigentes con los sabores que tienen stock en su sucursal. */
 router.get("/activas", authenticate, soloVendedor, async (req, res) => {
   try {
     await asegurarTablas();
-    const promos = await listar(`${VIGENTE} AND ${EN_SUCURSAL}`, [req.user.sucursalId]);
+    const promos = await listar(`${VIGENTE} AND ${enSucursal(req.user.rol)}`, [req.user.sucursalId]);
     if (!promos.length) return res.json([]);
     const ids = [...new Set(promos.flatMap((p) => p.modelos.map((m) => m.id)))];
     const [sabores] = await pool.promise().query(
@@ -235,7 +238,7 @@ router.post("/:id/vender", authenticate, soloVendedor, async (req, res) => {
     await conn.beginTransaction();
 
     const [[promo]] = await conn.query(
-      `SELECT pr.* FROM promos_vendedor pr WHERE pr.id = ? AND ${VIGENTE} AND ${EN_SUCURSAL} FOR UPDATE`, [req.params.id, sid]);
+      `SELECT pr.* FROM promos_vendedor pr WHERE pr.id = ? AND ${VIGENTE} AND ${enSucursal(req.user.rol)} FOR UPDATE`, [req.params.id, sid]);
     if (!promo) { await conn.rollback(); return res.status(400).json({ error: "Esa promo ya no está activa" }); }
     if (gustos.length !== promo.cantidad || gustos.some((g) => !(g > 0))) {
       await conn.rollback();
