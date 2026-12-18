@@ -189,6 +189,68 @@ router.patch("/:id/activa", authenticate, soloAdmin, async (req, res) => {
   }
 });
 
+/**
+ * GET /promos-vendedor/stats?desde=YYYY-MM-DD&hasta=YYYY-MM-DD
+ * Cuántas promos se vendieron, dónde, quién y qué sabores. Las promos salen
+ * de contar pods (ventas con promo_id) y dividir por los pods de la promo.
+ * Lo cobrado es promos × precio; lo que rinde es la suma real de las ventas.
+ */
+router.get("/stats", authenticate, soloAdmin, async (req, res) => {
+  const fecha = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || "")) ? String(v) : null);
+  const desde = fecha(req.query.desde), hasta = fecha(req.query.hasta);
+  const filtro = ["v.promo_id IS NOT NULL"], args = [];
+  if (desde) { filtro.push("v.fecha >= ?"); args.push(desde + " 00:00:00"); }
+  if (hasta) { filtro.push("v.fecha <= ?"); args.push(hasta + " 23:59:59"); }
+  const where = filtro.join(" AND ");
+  const q = async (sql) => (await pool.promise().query(sql, args))[0];
+  try {
+    await asegurarTablas();
+    const [porSucursal, porSabor, porDia, porQuien] = await Promise.all([
+      q(`SELECT v.promo_id, v.sucursal_id, s.nombre AS sucursal, SUM(v.cantidad) AS pods,
+                SUM(v.cantidad * v.precio_unitario) AS rinde
+           FROM ventas v JOIN sucursales s ON s.id = v.sucursal_id
+          WHERE ${where} GROUP BY v.promo_id, v.sucursal_id, s.nombre`),
+      q(`SELECT v.promo_id, p.nombre AS modelo, g.nombre AS sabor, SUM(v.cantidad) AS pods
+           FROM ventas v JOIN gustos g ON g.id = v.gusto_id JOIN productos p ON p.id = g.producto_id
+          WHERE ${where} GROUP BY v.promo_id, p.nombre, g.nombre ORDER BY pods DESC`),
+      q(`SELECT DATE(v.fecha) AS dia, v.promo_id, SUM(v.cantidad) AS pods
+           FROM ventas v WHERE ${where} GROUP BY DATE(v.fecha), v.promo_id ORDER BY dia`),
+      q(`SELECT v.promo_id, COALESCE(NULLIF(TRIM(u.nombre), ''), SUBSTRING_INDEX(u.email, '@', 1), s.nombre) AS quien,
+                SUM(v.cantidad) AS pods
+           FROM ventas v JOIN sucursales s ON s.id = v.sucursal_id LEFT JOIN usuarios u ON u.id = v.vendedor_id
+          WHERE ${where} GROUP BY v.promo_id, quien ORDER BY pods DESC`),
+    ]);
+    const promos = await listar();
+    const n = Number;
+    const out = promos.map((p) => {
+      const cuenta = (pods) => n(pods) / p.cantidad;
+      const sucs = porSucursal.filter((x) => x.promo_id === p.id).map((x) => ({
+        sucursal: limpio(x.sucursal), promos: cuenta(x.pods), pods: n(x.pods), rinde: n(x.rinde),
+        cobrado: cuenta(x.pods) * p.precio_total,
+      }));
+      const pods = sucs.reduce((a, x) => a + x.pods, 0);
+      const rinde = sucs.reduce((a, x) => a + x.rinde, 0);
+      const cobrado = cuenta(pods) * p.precio_total;
+      return {
+        id: p.id, nombre: p.nombre, cantidad: p.cantidad, precio_total: p.precio_total, ganancia: p.ganancia,
+        activa: p.activa, vence: p.vence, creada: p.creada,
+        modelos: p.modelos, sucursales_promo: p.sucursales,
+        promos: cuenta(pods), pods, cobrado, rinde, ganancia_total: cobrado - rinde,
+        por_sucursal: sucs.sort((a, b) => b.pods - a.pods),
+        por_quien: porQuien.filter((x) => x.promo_id === p.id).map((x) => ({ quien: limpio(x.quien), promos: cuenta(x.pods) })),
+        sabores: porSabor.filter((x) => x.promo_id === p.id).slice(0, 10)
+          .map((x) => ({ modelo: limpio(x.modelo).split(" - ")[0], sabor: limpio(x.sabor), pods: n(x.pods) })),
+        por_dia: porDia.filter((x) => x.promo_id === p.id)
+          .map((x) => ({ dia: String(x.dia instanceof Date ? x.dia.toISOString() : x.dia).slice(0, 10), promos: cuenta(x.pods) })),
+      };
+    }).sort((a, b) => b.promos - a.promos);
+    res.json(out);
+  } catch (e) {
+    console.error("❌ GET /promos-vendedor/stats:", e);
+    res.status(500).json({ error: "No se pudieron traer las estadísticas" });
+  }
+});
+
 // ── Vendedor ───────────────────────────────────────────────────────────
 
 const VIGENTE = "pr.activa = 1 AND (pr.vence IS NULL OR pr.vence >= CURDATE())";
