@@ -162,12 +162,15 @@ router.get("/mis-ventas-hoy", authenticate, async (req, res) => {
   try {
     const [ventas] = await pool.promise().query(
       `SELECT v.id, v.fecha, v.cantidad, v.precio_unitario,
-              p.nombre AS producto_nombre, g.nombre AS gusto
+              p.nombre AS producto_nombre, g.nombre AS gusto,
+              v.promo_venta_id, pr.nombre AS promo_nombre, pv.precio_total AS promo_cobra, pv.ganancia AS promo_gana
          FROM ventas v
          JOIN gustos g ON g.id = v.gusto_id
          JOIN productos p ON p.id = g.producto_id
+         LEFT JOIN promo_ventas pv ON pv.id = v.promo_venta_id
+         LEFT JOIN promos_vendedor pr ON pr.id = pv.promo_id
         WHERE v.vendedor_id = ? AND DATE(v.fecha) = CURDATE()
-        ORDER BY v.fecha DESC`,
+        ORDER BY v.fecha DESC, v.id DESC`,
       [req.user.id]
     );
     const unidades = ventas.reduce((s, v) => s + Number(v.cantidad), 0);
