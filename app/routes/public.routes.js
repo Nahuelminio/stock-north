@@ -1597,6 +1597,69 @@ router.get("/public/shishas", publicCors, async (_req, res) => {
   }
 });
 /**
+ * GET /public/promos[?sucursal_id=N]
+ * Promos activas y vigentes para el catálogo: precio de venta al cliente,
+ * modelos que entran, y en qué sucursales se pueden comprar con cuántos pods
+ * hay en stock ahí. No expone la ganancia del vendedor ni costos.
+ * Las promos sin sucursales son solo de vendedores: van con solo_vendedores=true.
+ */
+router.get("/public/promos", publicCors, async (req, res) => {
+  try {
+    const db = pool.promise();
+    const filtro = Number(req.query.sucursal_id) || null;
+
+    const [promos] = await db.query(`
+      SELECT id, nombre, cantidad, precio_total, vence
+        FROM promos_vendedor
+       WHERE activa = 1 AND (vence IS NULL OR vence >= CURDATE())
+       ORDER BY nombre`);
+    if (!promos.length) return res.json([]);
+    const ids = promos.map((p) => p.id);
+
+    const [mods] = await db.query(`
+      SELECT pm.promo_id, p.id, p.nombre
+        FROM promos_vendedor_modelos pm JOIN productos p ON p.id = pm.producto_id
+       WHERE pm.promo_id IN (?) ORDER BY p.nombre`, [ids]);
+
+    // Pods disponibles de los modelos de cada promo, en cada sucursal habilitada
+    const [sucs] = await db.query(`
+      SELECT ps.promo_id, s.id, COALESCE(s.apodo, s.nombre) AS nombre,
+             COALESCE((SELECT SUM(st.cantidad)
+                         FROM stock st JOIN gustos g ON g.id = st.gusto_id
+                         JOIN promos_vendedor_modelos pm ON pm.producto_id = g.producto_id
+                        WHERE pm.promo_id = ps.promo_id AND st.sucursal_id = s.id
+                          AND g.activo = 1 AND st.cantidad > 0), 0) AS pods
+        FROM promos_vendedor_sucursales ps JOIN sucursales s ON s.id = ps.sucursal_id
+       WHERE ps.promo_id IN (?) AND s.activo = 1 ORDER BY s.nombre`, [ids]);
+
+    const out = promos.map((p) => {
+      const sucursales = sucs.filter((s) => s.promo_id === p.id).map((s) => ({
+        id: s.id,
+        nombre: s.nombre,
+        pods: Number(s.pods),
+        disponible: Number(s.pods) >= p.cantidad,
+      }));
+      return {
+        id: p.id,
+        nombre: p.nombre,
+        cantidad: p.cantidad,
+        precio: Number(p.precio_total),
+        vence: p.vence,
+        modelos: mods.filter((m) => m.promo_id === p.id).map((m) => ({ id: m.id, nombre: m.nombre })),
+        solo_vendedores: sucursales.length === 0,
+        sucursales,
+      };
+    });
+
+    res.json(filtro ? out.filter((p) => p.sucursales.some((s) => s.id === filtro)) : out);
+  } catch (e) {
+    if (e.code === "ER_NO_SUCH_TABLE") return res.json([]);
+    console.error("❌ Error en GET /public/promos:", e);
+    res.status(500).json({ error: "No se pudieron cargar las promos" });
+  }
+});
+
+/**
  * GET /public/evento/:slug
  * Catálogo de un evento (fiesta con stock nuestro). Solo eventos abiertos:
  * cerrado el evento el link deja de mostrar precios viejos.
