@@ -551,6 +551,21 @@ router.post("/:id/vender", authenticate, soloVendedor, async (req, res) => {
       }
     }
 
+    // Combos mezclados (ej. 1 Luma + 1 BC): la misma cantidad de cada modelo,
+    // si no alguien vende 2 del caro al precio del combo.
+    if (promo.uno_de_cada) {
+      const cada = promo.cantidad / permitidos.size;
+      const porModelo = new Map();
+      for (const g of gustos) {
+        const pid = filas.find((x) => x.gusto_id === g).producto_id;
+        porModelo.set(pid, (porModelo.get(pid) || 0) + 1);
+      }
+      if ([...permitidos].some((m) => (porModelo.get(m) || 0) !== cada)) {
+        await conn.rollback();
+        return res.status(400).json({ error: `Esta promo lleva ${cada} de cada modelo` });
+      }
+    }
+
     // Lo que rinde, repartido en centavos; el último pod se queda con el resto
     const rindeCent = Math.round((Number(promo.precio_total) - Number(promo.ganancia)) * 100);
     const base = Math.floor(rindeCent / promo.cantidad);
