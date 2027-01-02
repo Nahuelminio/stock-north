@@ -26,6 +26,9 @@ async function asegurarTablas() {
     texto TEXT NOT NULL,
     creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`);
+  // Quién entregó, con nombre: del sistema o de la cuenta de Telegram que tocó el botón
+  const [col] = await q("SHOW COLUMNS FROM entregas_ventas LIKE 'entregado_por'");
+  if (!col.length) await q("ALTER TABLE entregas_ventas ADD COLUMN entregado_por VARCHAR(80) NULL");
   tablasListas = true;
 }
 
@@ -68,12 +71,12 @@ async function clavesDeVentas(ids) {
 }
 
 /** Marca ventas como entregadas. Devuelve cuántas quedaron marcadas ahora. */
-async function marcarVentas(ids, usuarioId = null) {
+async function marcarVentas(ids, usuarioId = null, quien = null) {
   await asegurarTablas();
   if (!ids.length) return 0;
   const [r] = await pool.promise().query(
-    "INSERT IGNORE INTO entregas_ventas (venta_id, entregada_en, usuario_id) VALUES ?",
-    [ids.map((id) => [id, new Date(), usuarioId])]);
+    "INSERT IGNORE INTO entregas_ventas (venta_id, entregada_en, usuario_id, entregado_por) VALUES ?",
+    [ids.map((id) => [id, new Date(), usuarioId, quien ? String(quien).slice(0, 80) : null])]);
   return r.affectedRows;
 }
 

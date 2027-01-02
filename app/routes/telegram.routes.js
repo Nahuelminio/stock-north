@@ -222,8 +222,8 @@ async function tocarBoton(cb) {
     await api("editMessageReplyMarkup", { chat_id: chatId, message_id: cb.message.message_id, reply_markup: { inline_keyboard: [] } });
     return contestar("Esa venta ya no existe (se anuló)");
   }
-  const nuevas = await marcarVentas(ventas, null);
   const quien = [cb.from?.first_name, cb.from?.last_name].filter(Boolean).join(" ") || cb.from?.username || "Telegram";
+  const nuevas = await marcarVentas(ventas, null, quien);
   await reflejarEnTelegram([clave], quien);
   return contestar(nuevas ? "Marcado como entregado" : "Ya estaba entregado");
 }

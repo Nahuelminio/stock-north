@@ -45,7 +45,7 @@ router.get("/entregas", authenticate, soloAdmin, async (req, res) => {
       `SELECT v.id, v.fecha, v.cantidad, v.precio_unitario, v.promo_venta_id, v.vendedor_id,
               g.nombre AS gusto, p.nombre AS modelo, pr.nombre AS promo,
               COALESCE(NULLIF(TRIM(u.nombre), ''), SUBSTRING_INDEX(u.email, '@', 1)) AS vendedor,
-              e.entregada_en
+              e.entregada_en, e.entregado_por
          FROM ventas v
          JOIN gustos g ON g.id = v.gusto_id
          JOIN productos p ON p.id = g.producto_id
@@ -73,6 +73,7 @@ router.get("/entregas", authenticate, soloAdmin, async (req, res) => {
           ventas: [],
           total: 0,
           entregada_en: f.entregada_en,
+          entregado_por: f.entregado_por || null,
         };
         pedidos.set(clave, ped);
       }
@@ -108,8 +109,9 @@ router.post("/entregas/marcar", authenticate, soloAdmin, async (req, res) => {
       "SELECT id FROM ventas WHERE id IN (?) AND vendedor_id IS NOT NULL", [ids]);
     if (!ok.length) return res.status(404).json({ error: "Esa venta ya no existe" });
     const validas = ok.map((r) => r.id);
-    await marcarVentas(validas, req.user.id);
-    clavesDeVentas(validas).then(async (c) => reflejarEnTelegram(c, await nombreDe(req.user.id))).catch(() => {});
+    const quien = await nombreDe(req.user.id);
+    await marcarVentas(validas, req.user.id, quien);
+    clavesDeVentas(validas).then((c) => reflejarEnTelegram(c, quien)).catch(() => {});
     res.json({ ok: true, marcadas: ok.length });
   } catch (e) {
     console.error("❌ POST /entregas/marcar:", e);
