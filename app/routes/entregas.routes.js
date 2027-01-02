@@ -11,8 +11,9 @@ const router = express.Router();
 const pool = require("../db");
 const authenticate = require("../middlewares/authenticate");
 
+// El admin o la cuenta de entregas (que no puede ver nada más del sistema)
 const soloAdmin = (req, res, next) => {
-  if (req.user?.rol !== "admin") return res.status(403).json({ error: "Solo admin" });
+  if (req.user?.rol !== "admin" && req.user?.rol !== "entregas") return res.status(403).json({ error: "Sin acceso" });
   next();
 };
 

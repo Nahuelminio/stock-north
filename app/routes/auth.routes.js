@@ -15,10 +15,13 @@ router.post("/register", authenticate, async (req, res) => {
   const { email, password, sucursal_id, rol } = req.body;
 
   // rol solo puede ser uno de los valores válidos; nunca viene del exterior sin validar
-  const roles_validos = ["admin", "sucursal", "vendedor"];
+  const roles_validos = ["admin", "sucursal", "vendedor", "entregas"];
   const rolFinal = roles_validos.includes(rol) ? rol : "sucursal";
 
-  if (!email || !password || (!sucursal_id && rolFinal !== "admin")) {
+  // Admin y entregas no pertenecen a una sucursal: entregas solo ve la pantalla
+  // de entregas y sin sucursal no puede cargar nada a nombre de ninguna.
+  const sinSucursal = rolFinal === "admin" || rolFinal === "entregas";
+  if (!email || !password || (!sucursal_id && !sinSucursal)) {
     return res.status(400).json({ error: "Faltan datos" });
   }
   if (String(password).length < 6) {
@@ -40,7 +43,7 @@ router.post("/register", authenticate, async (req, res) => {
       .promise()
       .query(
         "INSERT INTO usuarios (email, password_hash, sucursal_id, rol) VALUES (?, ?, ?, ?)",
-        [email.trim(), hashedPassword, sucursal_id || null, rolFinal]
+        [email.trim(), hashedPassword, sinSucursal ? null : sucursal_id, rolFinal]
       );
 
     res.json({ mensaje: "✅ Usuario registrado" });
