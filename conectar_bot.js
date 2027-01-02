@@ -80,7 +80,7 @@ const [, , accion, arg] = process.argv;
     const r = await api("setWebhook", {
       url,
       secret_token: SECRETO,
-      allowed_updates: ["message", "edited_message"],
+      allowed_updates: ["message", "edited_message", "callback_query"],
       drop_pending_updates: true,
     });
     console.log(r.ok ? "✓ Conectado." : "✗ " + JSON.stringify(r));

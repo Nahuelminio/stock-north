@@ -13,6 +13,7 @@
 const pool = require("../db");
 const { marcar, limpiar } = require("../movimientos");
 const { avisarVenta, chatDeVentas } = require("./telegram");
+const { botonEntregado, guardarAviso } = require("./entregas");
 const { precioDeGusto } = require("./preciosVendedor");
 
 const N8N_WEBHOOK_URL = process.env.N8N_WEBHOOK_VENTAS || "";
@@ -141,8 +142,7 @@ async function avisar({ ventaId, gid, sid, cant, precioFinal, vendedorId, origen
     // Si la cargó el mismo chat que recibe los avisos, no le avisamos: ya lo sabe
     const silenciar = origenChat != null && String(origenChat) === String(chatDeVentas());
 
-    if (!silenciar) avisarVenta(
-      [
+    const texto = [
         `Venta en ${limpio(info.sucursal_nombre) || "sucursal " + sid}`,
         limpio(info.modelo_nombre),
         info.gusto_nombre ? `Sabor: ${limpio(info.gusto_nombre)}` : null,
@@ -152,8 +152,15 @@ async function avisar({ ventaId, gid, sid, cant, precioFinal, vendedorId, origen
           : quedan === 0 ? "SIN STOCK de ese sabor en esa sucursal"
           : quedan <= 2 ? `Quedan solo ${quedan}`
           : `Quedan ${quedan}`,
-      ].filter(Boolean).join("\n")
-    );
+      ].filter(Boolean).join("\n");
+
+    // Las de vendedor llevan el botón de Entregado (se entregan recién marcadas)
+    if (!silenciar) {
+      const clave = `v${ventaId}`;
+      avisarVenta(texto, vendedorId ? { botones: botonEntregado(clave) } : {})
+        .then((m) => vendedorId && guardarAviso(clave, m, texto))
+        .catch(() => {});
+    }
 
     if (N8N_WEBHOOK_URL) {
       fetch(N8N_WEBHOOK_URL, {

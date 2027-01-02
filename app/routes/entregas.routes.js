@@ -19,15 +19,16 @@ const soloAdmin = (req, res, next) => {
 
 const DIAS = 2; // cuánto hacia atrás se miran las ventas pendientes
 
-let tablaLista = false;
-async function asegurarTabla() {
-  if (tablaLista) return;
-  await pool.promise().query(`CREATE TABLE IF NOT EXISTS entregas_ventas (
-    venta_id INT NOT NULL PRIMARY KEY,
-    entregada_en DATETIME NOT NULL,
-    usuario_id INT NULL
-  )`);
-  tablaLista = true;
+const {
+  asegurarTablas, marcarVentas, desmarcarVentas, clavesDeVentas, reflejarEnTelegram,
+} = require("../services/entregas");
+const asegurarTabla = asegurarTablas;
+
+/** Nombre corto de quien marca, para el mensaje de Telegram. */
+async function nombreDe(userId) {
+  const [[u]] = await pool.promise().query(
+    "SELECT COALESCE(NULLIF(TRIM(nombre), ''), SUBSTRING_INDEX(email, '@', 1)) AS n FROM usuarios WHERE id = ?", [userId]);
+  return u?.n || "pantalla";
 }
 
 const limpio = (s) => String(s || "").replace(/[\u0000-\u001f]/g, " ").trim();
@@ -106,9 +107,9 @@ router.post("/entregas/marcar", authenticate, soloAdmin, async (req, res) => {
     const [ok] = await pool.promise().query(
       "SELECT id FROM ventas WHERE id IN (?) AND vendedor_id IS NOT NULL", [ids]);
     if (!ok.length) return res.status(404).json({ error: "Esa venta ya no existe" });
-    await pool.promise().query(
-      "INSERT IGNORE INTO entregas_ventas (venta_id, entregada_en, usuario_id) VALUES ?",
-      [ok.map((r) => [r.id, new Date(), req.user.id])]);
+    const validas = ok.map((r) => r.id);
+    await marcarVentas(validas, req.user.id);
+    clavesDeVentas(validas).then(async (c) => reflejarEnTelegram(c, await nombreDe(req.user.id))).catch(() => {});
     res.json({ ok: true, marcadas: ok.length });
   } catch (e) {
     console.error("❌ POST /entregas/marcar:", e);
@@ -122,7 +123,8 @@ router.post("/entregas/desmarcar", authenticate, soloAdmin, async (req, res) => 
   if (!ids.length) return res.status(400).json({ error: "Faltan las ventas" });
   try {
     await asegurarTabla();
-    await pool.promise().query("DELETE FROM entregas_ventas WHERE venta_id IN (?)", [ids]);
+    await desmarcarVentas(ids);
+    clavesDeVentas(ids).then((c) => reflejarEnTelegram(c, null)).catch(() => {});
     res.json({ ok: true });
   } catch (e) {
     console.error("❌ POST /entregas/desmarcar:", e);

@@ -18,6 +18,8 @@ const { responder, olvidar } = require("../asistente/cerebro");
 const { transcribir } = require("../asistente/transcribir");
 const { listaDeStock, sucursalesDisponibles } = require("../asistente/listaStock");
 const { hablarComprimido, VOCES, VOZ } = require("../asistente/voz");
+const { chatDeVentas } = require("../services/telegram");
+const { ventasDeClave, marcarVentas, reflejarEnTelegram } = require("../services/entregas");
 
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const SECRETO = process.env.TELEGRAM_WEBHOOK_SECRET || "";
@@ -202,6 +204,30 @@ async function mandarStock(chatId, pedida) {
   for (const parte of r.partes) await enviar(chatId, parte);
 }
 
+/**
+ * Alguien tocó "Entregado" debajo de un aviso de venta. Vale en el chat de
+ * ventas (el grupo donde están los que entregan) o en un chat con permiso
+ * completo; en cualquier otro lado no hace nada.
+ */
+async function tocarBoton(cb) {
+  const contestar = (text) => api("answerCallbackQuery", { callback_query_id: cb.id, text });
+  const m = /^ent:([vp]\d+)$/.exec(cb.data || "");
+  const chatId = String(cb.message?.chat?.id || "");
+  if (!m) return contestar("");
+  if (chatId !== String(chatDeVentas()) && permiso(chatId) !== "completo") return contestar("Sin permiso");
+
+  const clave = m[1];
+  const ventas = await ventasDeClave(clave);
+  if (!ventas.length) {
+    await api("editMessageReplyMarkup", { chat_id: chatId, message_id: cb.message.message_id, reply_markup: { inline_keyboard: [] } });
+    return contestar("Esa venta ya no existe (se anuló)");
+  }
+  const nuevas = await marcarVentas(ventas, null);
+  const quien = [cb.from?.first_name, cb.from?.last_name].filter(Boolean).join(" ") || cb.from?.username || "Telegram";
+  await reflejarEnTelegram([clave], quien);
+  return contestar(nuevas ? "Marcado como entregado" : "Ya estaba entregado");
+}
+
 router.post("/telegram/webhook/:secreto", async (req, res) => {
   // Contestamos ya: Telegram espera pocos segundos y pensar lleva más
   res.sendStatus(200);
@@ -210,6 +236,9 @@ router.post("/telegram/webhook/:secreto", async (req, res) => {
     if (!SECRETO || req.params.secreto !== SECRETO) return;
     const header = req.get("X-Telegram-Bot-Api-Secret-Token");
     if (header && header !== SECRETO) return;
+
+    // Botón "Entregado" de los avisos de venta
+    if (req.body?.callback_query) { await tocarBoton(req.body.callback_query); return; }
 
     const msg = req.body?.message || req.body?.edited_message;
     if (!msg) return;

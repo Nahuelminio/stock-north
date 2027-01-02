@@ -17,6 +17,7 @@ const pool = require("../db");
 const authenticate = require("../middlewares/authenticate");
 const { marcar, limpiar } = require("../movimientos");
 const { avisarVenta } = require("../services/telegram");
+const { botonEntregado, guardarAviso } = require("../services/entregas");
 
 const soloAdmin = (req, res, next) =>
   req.user?.rol === "admin" ? next() : res.status(403).json({ error: "Acceso denegado" });
@@ -594,12 +595,16 @@ router.post("/:id/vender", authenticate, soloVendedor, async (req, res) => {
     try {
       const [[u]] = await pool.promise().query(
         "SELECT COALESCE(NULLIF(TRIM(nombre), ''), SUBSTRING_INDEX(email, '@', 1)) AS n FROM usuarios WHERE id = ?", [req.user.id]);
-      avisarVenta([
+      const texto = [
         `Promo: ${limpio(promo.nombre)}`,
         ...gustos.map((g) => { const f = filas.find((x) => x.gusto_id === g); return `· ${limpio(f.modelo)} — ${limpio(f.gusto)}`; }),
         `Cobra ${pesos(promo.precio_total)} · rinde ${pesos(rindeCent / 100)}`,
         u?.n ? `Vendio: ${limpio(u.n)}` : null,
-      ].filter(Boolean).join("\n"));
+      ].filter(Boolean).join("\n");
+      const clave = `p${pv.insertId}`;
+      avisarVenta(texto, vendedorId ? { botones: botonEntregado(clave) } : {})
+        .then((m) => vendedorId && guardarAviso(clave, m, texto))
+        .catch(() => {});
     } catch (e) { console.error("aviso promo:", e.message); }
 
     res.json({ ok: true, promo_venta_id: pv.insertId, ventas: ids, rinde: rindeCent / 100, ganancia: Number(promo.ganancia) });
