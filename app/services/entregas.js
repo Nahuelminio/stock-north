@@ -74,9 +74,13 @@ async function clavesDeVentas(ids) {
 async function marcarVentas(ids, usuarioId = null, quien = null) {
   await asegurarTablas();
   if (!ids.length) return 0;
+  // La hora la pone la base (NOW), igual que en ventas: así no depende de la
+  // zona horaria del servidor que corre el código (Render está en UTC).
+  const nombre = quien ? String(quien).slice(0, 80) : null;
   const [r] = await pool.promise().query(
-    "INSERT IGNORE INTO entregas_ventas (venta_id, entregada_en, usuario_id, entregado_por) VALUES ?",
-    [ids.map((id) => [id, new Date(), usuarioId, quien ? String(quien).slice(0, 80) : null])]);
+    `INSERT IGNORE INTO entregas_ventas (venta_id, entregada_en, usuario_id, entregado_por)
+     VALUES ${ids.map(() => "(?, NOW(), ?, ?)").join(", ")}`,
+    ids.flatMap((id) => [id, usuarioId, nombre]));
   return r.affectedRows;
 }
 

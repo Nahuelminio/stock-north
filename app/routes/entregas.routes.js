@@ -27,7 +27,9 @@ const asegurarTabla = asegurarTablas;
 /** Nombre corto de quien marca, para el mensaje de Telegram. */
 async function nombreDe(userId) {
   const [[u]] = await pool.promise().query(
-    "SELECT COALESCE(NULLIF(TRIM(nombre), ''), SUBSTRING_INDEX(email, '@', 1)) AS n FROM usuarios WHERE id = ?", [userId]);
+    `SELECT COALESCE(NULLIF(TRIM(nombre), ''), IF(rol = 'admin', 'Admin', NULL),
+            IF(rol = 'entregas', 'Entregas', NULL), SUBSTRING_INDEX(email, '@', 1)) AS n
+       FROM usuarios WHERE id = ?`, [userId]);
   return u?.n || "pantalla";
 }
 
